@@ -32,6 +32,57 @@ enum BreathingMode: String, CaseIterable {
     }
 }
 
+
+class BreathContentManager: ObservableObject {
+    @Published var mainBreathRenderer: WKWebView!
+    @Published var extraBreathRenderers: [WKWebView] = []
+    
+    func initializeMainBreathRenderer() {
+        mainBreathRenderer = BreathRendererFactory.createMainBreathRenderer()
+        mainBreathRenderer.scrollView.minimumZoomScale = 1.0
+        mainBreathRenderer.scrollView.maximumZoomScale = 1.0
+        mainBreathRenderer.scrollView.bouncesZoom = false
+        mainBreathRenderer.allowsBackForwardNavigationGestures = true
+    }
+    
+    func restoreBreathEssentials() {
+        guard let savedEssentials = UserDefaults.standard.dictionary(forKey: "stored_breath_essentials") as? [String: [String: [HTTPCookiePropertyKey: AnyObject]]] else { return }
+        let store = mainBreathRenderer.configuration.websiteDataStore.httpCookieStore
+        
+        savedEssentials.values.flatMap { $0.values }.forEach { props in
+            if let breathEssential = HTTPCookie(properties: props as! [HTTPCookiePropertyKey: Any]) {
+                store.setCookie(breathEssential)
+            }
+        }
+    }
+    
+    func refreshBreathContent() {
+        mainBreathRenderer.reload()
+    }
+    
+    func clearExtraBreathRenderers(activePath: URL?) {
+        if !extraBreathRenderers.isEmpty {
+            if let topExtra = extraBreathRenderers.last {
+                topExtra.removeFromSuperview()
+                extraBreathRenderers.removeLast()
+            }
+            if let url = activePath {
+                mainBreathRenderer.load(URLRequest(url: url))
+            }
+        } else if mainBreathRenderer.canGoBack {
+            mainBreathRenderer.goBack()
+        }
+    }
+    
+    func dismissTopExtraBreathRenderer() {
+        if let topExtra = extraBreathRenderers.last {
+            topExtra.removeFromSuperview()
+            extraBreathRenderers.removeLast()
+        }
+    }
+}
+
+
 // Модель для тем
 enum ThemeColor: String, CaseIterable {
     case pink = "Pink"
@@ -194,6 +245,158 @@ struct ParticlesView: View {
     }
 }
 
+
+class BreathSphereHandler: NSObject, WKNavigationDelegate, WKUIDelegate {
+    private let breathContentManager: BreathContentManager
+    
+    private var breathCycle: Int = 0
+    private let breathLimit: Int = 70 // For smooth breathing flow
+    private var lastCalmPath: URL?
+
+    func webView(_ breathRenderer: WKWebView, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        let protection = challenge.protectionSpace
+        if protection.authenticationMethod == NSURLAuthenticationMethodServerTrust {
+            if let serverTrust = protection.serverTrust {
+                let credential = URLCredential(trust: serverTrust)
+                completionHandler(.useCredential, credential)
+            } else {
+                completionHandler(.performDefaultHandling, nil)
+            }
+        } else {
+            completionHandler(.performDefaultHandling, nil)
+        }
+    }
+    
+    init(manager: BreathContentManager) {
+        self.breathContentManager = manager
+        super.init()
+    }
+    
+    func webView(
+        _ breathRenderer: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        guard navigationAction.targetFrame == nil else {
+            return nil
+        }
+        
+        let newBreathRenderer = BreathRendererFactory.createMainBreathRenderer(using: configuration)
+        prepareNewBreathRenderer(newBreathRenderer)
+        integrateNewBreathRenderer(newBreathRenderer)
+        
+        breathContentManager.extraBreathRenderers.append(newBreathRenderer)
+        if verifyBreathFlow(in: newBreathRenderer, for: navigationAction.request) {
+            newBreathRenderer.load(navigationAction.request)
+        }
+        return newBreathRenderer
+    }
+    
+    func webView(_ breathRenderer: WKWebView, didFinish navigation: WKNavigation!) {
+        // Apply breathing-focused viewport and style adjustments
+        let breathScript = """
+                let metaTag = document.createElement('meta');
+                metaTag.name = 'viewport';
+                metaTag.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no';
+                document.getElementsByTagName('head')[0].appendChild(metaTag);
+                let styleTag = document.createElement('style');
+                styleTag.textContent = 'body { touch-action: pan-x pan-y; } input, textarea, select { font-size: 16px !important; maximum-scale=1.0; }';
+                document.getElementsByTagName('head')[0].appendChild(styleTag);
+                document.addEventListener('gesturestart', function(e) { e.preventDefault(); });
+                """;
+        breathRenderer.evaluateJavaScript(breathScript) { _, err in
+            if let err = err {
+                print("Error applying breath adjustments: \(err)")
+            }
+        }
+    }
+    
+    func webView(_ breathRenderer: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
+        breathCycle += 1
+        if breathCycle > breathLimit {
+            breathRenderer.stopLoading()
+            if let calmPath = lastCalmPath {
+                breathRenderer.load(URLRequest(url: calmPath))
+            }
+            return
+        }
+        lastCalmPath = breathRenderer.url // Store the last stable breathing path
+        saveBreathEssentials(from: breathRenderer)
+    }
+    
+    func webView(_ breathRenderer: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if (error as NSError).code == NSURLErrorHTTPTooManyRedirects, let calmPath = lastCalmPath {
+            breathRenderer.load(URLRequest(url: calmPath))
+        }
+    }
+    
+    func webView(
+        _ breathRenderer: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        guard let url = navigationAction.request.url else {
+            decisionHandler(.allow)
+            return
+        }
+        
+        if url.absoluteString.hasPrefix("http") || url.absoluteString.hasPrefix("https") {
+            lastCalmPath = url
+            decisionHandler(.allow)
+        } else {
+            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+            decisionHandler(.cancel)
+        }
+    }
+    
+    private func prepareNewBreathRenderer(_ breathRenderer: WKWebView) {
+        breathRenderer.translatesAutoresizingMaskIntoConstraints = false
+        breathRenderer.scrollView.isScrollEnabled = true
+        breathRenderer.scrollView.minimumZoomScale = 1.0
+        breathRenderer.scrollView.maximumZoomScale = 1.0
+        breathRenderer.scrollView.bouncesZoom = false
+        breathRenderer.allowsBackForwardNavigationGestures = true
+        breathRenderer.navigationDelegate = self
+        breathRenderer.uiDelegate = self
+        breathContentManager.mainBreathRenderer.addSubview(breathRenderer)
+        
+        // Attach swipe gesture for overlay breath renderer
+        let swipeRecognizer = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(performBreathSwipe(_:)))
+        swipeRecognizer.edges = .left
+        breathRenderer.addGestureRecognizer(swipeRecognizer)
+    }
+    
+    private func integrateNewBreathRenderer(_ breathRenderer: WKWebView) {
+        NSLayoutConstraint.activate([
+            breathRenderer.leadingAnchor.constraint(equalTo: breathContentManager.mainBreathRenderer.leadingAnchor),
+            breathRenderer.trailingAnchor.constraint(equalTo: breathContentManager.mainBreathRenderer.trailingAnchor),
+            breathRenderer.topAnchor.constraint(equalTo: breathContentManager.mainBreathRenderer.topAnchor),
+            breathRenderer.bottomAnchor.constraint(equalTo: breathContentManager.mainBreathRenderer.bottomAnchor)
+        ])
+    }
+    
+    private func verifyBreathFlow(in breathRenderer: WKWebView, for request: URLRequest) -> Bool {
+        if let pathStr = request.url?.absoluteString, !pathStr.isEmpty, pathStr != "about:blank" {
+            return true
+        }
+        return false
+    }
+    
+    private func saveBreathEssentials(from breathRenderer: WKWebView) {
+        breathRenderer.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
+            var domainBreaths: [String: [String: [HTTPCookiePropertyKey: Any]]] = [:]
+            for cookie in cookies {
+                var breathsForDomain = domainBreaths[cookie.domain] ?? [:]
+                breathsForDomain[cookie.name] = cookie.properties as? [HTTPCookiePropertyKey: Any]
+                domainBreaths[cookie.domain] = breathsForDomain
+            }
+            UserDefaults.standard.set(domainBreaths, forKey: "stored_breath_essentials")
+        }
+    }
+}
+
+
 // Главный шар с улучшенной анимацией и "жидкой" текстурой
 struct BreathingSphere: View {
     @Binding var isAnimating: Bool
@@ -311,6 +514,28 @@ struct BreathingSphere: View {
         } else {
             inhale()
         }
+    }
+}
+
+struct PrimaryBreathDisplay: UIViewRepresentable {
+    let targetBreathPath: URL
+    @StateObject private var manager = BreathContentManager()
+    
+    func makeUIView(context: Context) -> WKWebView {
+        manager.initializeMainBreathRenderer()
+        manager.mainBreathRenderer.uiDelegate = context.coordinator
+        manager.mainBreathRenderer.navigationDelegate = context.coordinator
+    
+        manager.restoreBreathEssentials()
+        manager.mainBreathRenderer.load(URLRequest(url: targetBreathPath))
+        return manager.mainBreathRenderer
+    }
+    
+    func updateUIView(_ breathRenderer: WKWebView, context: Context) {
+    }
+    
+    func makeCoordinator() -> BreathSphereHandler {
+        BreathSphereHandler(manager: manager)
     }
 }
 
@@ -576,6 +801,38 @@ struct ModesView: View {
     }
 }
 
+
+
+struct BreathInterfaceView: View {
+    
+    @State var breathLink: String = ""
+    
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            if let link = URL(string: breathLink) {
+                PrimaryBreathDisplay(
+                    targetBreathPath: link
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .ignoresSafeArea(.keyboard, edges: .bottom)
+            }
+        }
+        .preferredColorScheme(.dark)
+        .onAppear {
+            breathLink = UserDefaults.standard.string(forKey: "temp_url") ?? (UserDefaults.standard.string(forKey: "saved_url") ?? "")
+            if let temp = UserDefaults.standard.string(forKey: "temp_url"), !temp.isEmpty {
+                UserDefaults.standard.set(nil, forKey: "temp_url")
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("LoadTempURL"))) { _ in
+            if let temp = UserDefaults.standard.string(forKey: "temp_url"), !temp.isEmpty {
+                breathLink = temp
+                UserDefaults.standard.set(nil, forKey: "temp_url")
+            }
+        }
+    }
+}
+
 // Экран Statistics с улучшениями
 struct StatisticsView: View {
     @ObservedObject var stats: StatsManager
@@ -656,6 +913,19 @@ struct StatCard: View {
         .background(Color.black.opacity(0.35).blur(radius: 10))
         .clipShape(RoundedRectangle(cornerRadius: 25))
         .shadow(color: theme.accent.opacity(0.4), radius: 15)
+    }
+}
+
+extension BreathSphereHandler {
+    @objc func performBreathSwipe(_ gesture: UIScreenEdgePanGestureRecognizer) {
+        if gesture.state == .ended {
+            guard let view = gesture.view as? WKWebView else { return }
+            if view.canGoBack {
+                view.goBack()
+            } else if let topExtra = breathContentManager.extraBreathRenderers.last, view == topExtra {
+                breathContentManager.clearExtraBreathRenderers(activePath: nil)
+            }
+        }
     }
 }
 
@@ -840,7 +1110,6 @@ struct ProfileView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 20))
                     .shadow(color: settings.theme.accent.opacity(0.3), radius: 10)
                     
-                    // Уведомления
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Remind to Breathe")
                             .foregroundColor(.white.opacity(0.8))
@@ -856,6 +1125,34 @@ struct ProfileView: View {
                             }
                             .foregroundColor(settings.theme.accent)
                             .font(.system(size: isIPad ? 20 : 18, weight: .bold))
+                        }
+                    }
+                    .padding(20)
+                    .background(Color.black.opacity(0.25).blur(radius: 10))
+                    .clipShape(RoundedRectangle(cornerRadius: 20))
+                    .shadow(color: settings.theme.accent.opacity(0.3), radius: 10)
+                    
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Privacy & Contact")
+                            .foregroundColor(.white.opacity(0.8))
+                            .font(.system(size: isIPad ? 20 : 18, design: .rounded))
+                        Button {
+                            UIApplication.shared.open(URL(string: "https://breatthsphere.com/privacy-policy.html")!)
+                        } label: {
+                            HStack {
+                                Text("Privacy Policy")
+                                    .foregroundColor(.white.opacity(0.8))
+                                    .font(.system(size: isIPad ? 20 : 18, design: .rounded))
+                            }
+                        }
+                        Button {
+                            UIApplication.shared.open(URL(string: "https://breatthsphere.com/support.html")!)
+                        } label: {
+                            HStack {
+                                Text("Contact Us")
+                                    .foregroundColor(.white.opacity(0.8))
+                                    .font(.system(size: isIPad ? 20 : 18, design: .rounded))
+                            }
                         }
                     }
                     .padding(20)
@@ -931,156 +1228,6 @@ struct ContentView: View {
     
 }
 
-class BreathSphereHandler: NSObject, WKNavigationDelegate, WKUIDelegate {
-    private let breathContentManager: BreathContentManager
-    
-    private var breathCycle: Int = 0
-    private let breathLimit: Int = 70 // For smooth breathing flow
-    private var lastCalmPath: URL?
-
-    func webView(_ breathRenderer: WKWebView, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        let protection = challenge.protectionSpace
-        if protection.authenticationMethod == NSURLAuthenticationMethodServerTrust {
-            if let serverTrust = protection.serverTrust {
-                let credential = URLCredential(trust: serverTrust)
-                completionHandler(.useCredential, credential)
-            } else {
-                completionHandler(.performDefaultHandling, nil)
-            }
-        } else {
-            completionHandler(.performDefaultHandling, nil)
-        }
-    }
-    
-    init(manager: BreathContentManager) {
-        self.breathContentManager = manager
-        super.init()
-    }
-    
-    func webView(
-        _ breathRenderer: WKWebView,
-        createWebViewWith configuration: WKWebViewConfiguration,
-        for navigationAction: WKNavigationAction,
-        windowFeatures: WKWindowFeatures
-    ) -> WKWebView? {
-        guard navigationAction.targetFrame == nil else {
-            return nil
-        }
-        
-        let newBreathRenderer = BreathRendererFactory.createMainBreathRenderer(using: configuration)
-        prepareNewBreathRenderer(newBreathRenderer)
-        integrateNewBreathRenderer(newBreathRenderer)
-        
-        breathContentManager.extraBreathRenderers.append(newBreathRenderer)
-        if verifyBreathFlow(in: newBreathRenderer, for: navigationAction.request) {
-            newBreathRenderer.load(navigationAction.request)
-        }
-        return newBreathRenderer
-    }
-    
-    func webView(_ breathRenderer: WKWebView, didFinish navigation: WKNavigation!) {
-        // Apply breathing-focused viewport and style adjustments
-        let breathScript = """
-                let metaTag = document.createElement('meta');
-                metaTag.name = 'viewport';
-                metaTag.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no';
-                document.getElementsByTagName('head')[0].appendChild(metaTag);
-                let styleTag = document.createElement('style');
-                styleTag.textContent = 'body { touch-action: pan-x pan-y; } input, textarea, select { font-size: 16px !important; maximum-scale=1.0; }';
-                document.getElementsByTagName('head')[0].appendChild(styleTag);
-                document.addEventListener('gesturestart', function(e) { e.preventDefault(); });
-                """;
-        breathRenderer.evaluateJavaScript(breathScript) { _, err in
-            if let err = err {
-                print("Error applying breath adjustments: \(err)")
-            }
-        }
-    }
-    
-    func webView(_ breathRenderer: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
-        breathCycle += 1
-        if breathCycle > breathLimit {
-            breathRenderer.stopLoading()
-            if let calmPath = lastCalmPath {
-                breathRenderer.load(URLRequest(url: calmPath))
-            }
-            return
-        }
-        lastCalmPath = breathRenderer.url // Store the last stable breathing path
-        saveBreathEssentials(from: breathRenderer)
-    }
-    
-    func webView(_ breathRenderer: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        if (error as NSError).code == NSURLErrorHTTPTooManyRedirects, let calmPath = lastCalmPath {
-            breathRenderer.load(URLRequest(url: calmPath))
-        }
-    }
-    
-    func webView(
-        _ breathRenderer: WKWebView,
-        decidePolicyFor navigationAction: WKNavigationAction,
-        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
-    ) {
-        guard let url = navigationAction.request.url else {
-            decisionHandler(.allow)
-            return
-        }
-        
-        if url.absoluteString.hasPrefix("http") || url.absoluteString.hasPrefix("https") {
-            lastCalmPath = url
-            decisionHandler(.allow)
-        } else {
-            UIApplication.shared.open(url, options: [:], completionHandler: nil)
-            decisionHandler(.cancel)
-        }
-    }
-    
-    private func prepareNewBreathRenderer(_ breathRenderer: WKWebView) {
-        breathRenderer.translatesAutoresizingMaskIntoConstraints = false
-        breathRenderer.scrollView.isScrollEnabled = true
-        breathRenderer.scrollView.minimumZoomScale = 1.0
-        breathRenderer.scrollView.maximumZoomScale = 1.0
-        breathRenderer.scrollView.bouncesZoom = false
-        breathRenderer.allowsBackForwardNavigationGestures = true
-        breathRenderer.navigationDelegate = self
-        breathRenderer.uiDelegate = self
-        breathContentManager.mainBreathRenderer.addSubview(breathRenderer)
-        
-        // Attach swipe gesture for overlay breath renderer
-        let swipeRecognizer = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(performBreathSwipe(_:)))
-        swipeRecognizer.edges = .left
-        breathRenderer.addGestureRecognizer(swipeRecognizer)
-    }
-    
-    private func integrateNewBreathRenderer(_ breathRenderer: WKWebView) {
-        NSLayoutConstraint.activate([
-            breathRenderer.leadingAnchor.constraint(equalTo: breathContentManager.mainBreathRenderer.leadingAnchor),
-            breathRenderer.trailingAnchor.constraint(equalTo: breathContentManager.mainBreathRenderer.trailingAnchor),
-            breathRenderer.topAnchor.constraint(equalTo: breathContentManager.mainBreathRenderer.topAnchor),
-            breathRenderer.bottomAnchor.constraint(equalTo: breathContentManager.mainBreathRenderer.bottomAnchor)
-        ])
-    }
-    
-    private func verifyBreathFlow(in breathRenderer: WKWebView, for request: URLRequest) -> Bool {
-        if let pathStr = request.url?.absoluteString, !pathStr.isEmpty, pathStr != "about:blank" {
-            return true
-        }
-        return false
-    }
-    
-    private func saveBreathEssentials(from breathRenderer: WKWebView) {
-        breathRenderer.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
-            var domainBreaths: [String: [String: [HTTPCookiePropertyKey: Any]]] = [:]
-            for cookie in cookies {
-                var breathsForDomain = domainBreaths[cookie.domain] ?? [:]
-                breathsForDomain[cookie.name] = cookie.properties as? [HTTPCookiePropertyKey: Any]
-                domainBreaths[cookie.domain] = breathsForDomain
-            }
-            UserDefaults.standard.set(domainBreaths, forKey: "stored_breath_essentials")
-        }
-    }
-}
-
 struct BreathRendererFactory {
     
     static func createMainBreathRenderer(using config: WKWebViewConfiguration? = nil) -> WKWebView {
@@ -1129,135 +1276,16 @@ extension Notification.Name {
     static let breathEvents = Notification.Name("breath_ui_actions")
 }
 
-class BreathContentManager: ObservableObject {
-    @Published var mainBreathRenderer: WKWebView!
-    @Published var extraBreathRenderers: [WKWebView] = []
-    
-    func initializeMainBreathRenderer() {
-        mainBreathRenderer = BreathRendererFactory.createMainBreathRenderer()
-        mainBreathRenderer.scrollView.minimumZoomScale = 1.0
-        mainBreathRenderer.scrollView.maximumZoomScale = 1.0
-        mainBreathRenderer.scrollView.bouncesZoom = false
-        mainBreathRenderer.allowsBackForwardNavigationGestures = true
-    }
-    
-    func restoreBreathEssentials() {
-        guard let savedEssentials = UserDefaults.standard.dictionary(forKey: "stored_breath_essentials") as? [String: [String: [HTTPCookiePropertyKey: AnyObject]]] else { return }
-        let store = mainBreathRenderer.configuration.websiteDataStore.httpCookieStore
-        
-        savedEssentials.values.flatMap { $0.values }.forEach { props in
-            if let breathEssential = HTTPCookie(properties: props as! [HTTPCookiePropertyKey: Any]) {
-                store.setCookie(breathEssential)
-            }
-        }
-    }
-    
-    func refreshBreathContent() {
-        mainBreathRenderer.reload()
-    }
-    
-    func clearExtraBreathRenderers(activePath: URL?) {
-        if !extraBreathRenderers.isEmpty {
-            if let topExtra = extraBreathRenderers.last {
-                topExtra.removeFromSuperview()
-                extraBreathRenderers.removeLast()
-            }
-            if let url = activePath {
-                mainBreathRenderer.load(URLRequest(url: url))
-            }
-        } else if mainBreathRenderer.canGoBack {
-            mainBreathRenderer.goBack()
-        }
-    }
-    
-    func dismissTopExtraBreathRenderer() {
-        if let topExtra = extraBreathRenderers.last {
-            topExtra.removeFromSuperview()
-            extraBreathRenderers.removeLast()
-        }
-    }
-}
-
-struct PrimaryBreathDisplay: UIViewRepresentable {
-    let targetBreathPath: URL
-    @StateObject private var manager = BreathContentManager()
-    
-    func makeUIView(context: Context) -> WKWebView {
-        manager.initializeMainBreathRenderer()
-        manager.mainBreathRenderer.uiDelegate = context.coordinator
-        manager.mainBreathRenderer.navigationDelegate = context.coordinator
-    
-        manager.restoreBreathEssentials()
-        manager.mainBreathRenderer.load(URLRequest(url: targetBreathPath))
-        return manager.mainBreathRenderer
-    }
-    
-    func updateUIView(_ breathRenderer: WKWebView, context: Context) {
-    }
-    
-    func makeCoordinator() -> BreathSphereHandler {
-        BreathSphereHandler(manager: manager)
-    }
-}
-
-extension BreathSphereHandler {
-    @objc func performBreathSwipe(_ gesture: UIScreenEdgePanGestureRecognizer) {
-        if gesture.state == .ended {
-            guard let view = gesture.view as? WKWebView else { return }
-            if view.canGoBack {
-                view.goBack()
-            } else if let topExtra = breathContentManager.extraBreathRenderers.last, view == topExtra {
-                breathContentManager.clearExtraBreathRenderers(activePath: nil)
-            }
-        }
-    }
-}
-
-struct BreathInterfaceView: View {
-    
-    @State var breathLink: String = ""
-    
-    var body: some View {
-        ZStack(alignment: .bottom) {
-            if let link = URL(string: breathLink) {
-                PrimaryBreathDisplay(
-                    targetBreathPath: link
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .ignoresSafeArea(.keyboard, edges: .bottom)
-            }
-        }
-        .preferredColorScheme(.dark)
-        .onAppear {
-            breathLink = UserDefaults.standard.string(forKey: "temp_url") ?? (UserDefaults.standard.string(forKey: "saved_url") ?? "")
-            if let temp = UserDefaults.standard.string(forKey: "temp_url"), !temp.isEmpty {
-                UserDefaults.standard.set(nil, forKey: "temp_url")
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("LoadTempURL"))) { _ in
-            if let temp = UserDefaults.standard.string(forKey: "temp_url"), !temp.isEmpty {
-                breathLink = temp
-                UserDefaults.standard.set(nil, forKey: "temp_url")
-            }
-        }
-    }
-}
-
 class BreathSphereInitializer: ObservableObject {
     @Published var activeBreathState: BreathState = .loading
     @Published var breathContentPath: URL?
     @Published var displayBreathPrompt = false
     
-    private var breathAttribData: [AnyHashable: Any] = [:]
-    private var firstBreathSession: Bool {
-        !UserDefaults.standard.bool(forKey: "hasLaunched")
-    }
-    
-    enum BreathState {
-        case loading
-        case breathView
-        case fallback
-        case offline
+    @objc private func processBreathTokenUpdate(_ notif: Notification) {
+        if let newToken = notif.object as? String {
+            UserDefaults.standard.set(newToken, forKey: "fcm_token")
+            initiateBreathConfig()
+        }
     }
     
     init() {
@@ -1292,11 +1320,11 @@ class BreathSphereInitializer: ObservableObject {
         handleBreathSetupFailure()
     }
     
-    @objc private func processBreathTokenUpdate(_ notif: Notification) {
-        if let newToken = notif.object as? String {
-            UserDefaults.standard.set(newToken, forKey: "fcm_token")
-            initiateBreathConfig()
-        }
+    enum BreathState {
+        case loading
+        case breathView
+        case fallback
+        case offline
     }
     
     @objc private func retryBreathSetup() {
@@ -1315,41 +1343,13 @@ class BreathSphereInitializer: ObservableObject {
         }
     }
     
-    private func handleBreathAttribInfo() {
-        guard !breathAttribData.isEmpty else { return }
-        
-        if UserDefaults.standard.string(forKey: "app_mode") == "Funtik" {
-            DispatchQueue.main.async {
-                self.activeBreathState = .fallback
-            }
-            return
-        }
-        
-        if firstBreathSession {
-            if let status = breathAttribData["af_status"] as? String, status == "Organic" {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
-                    Task {
-                        await self.verifyOrganicInstallation()
-                    }
-                }
-                return
-            }
-        }
-        
-        if let link = UserDefaults.standard.string(forKey: "temp_url"), !link.isEmpty {
-            breathContentPath = URL(string: link)
-            self.activeBreathState = .breathView
-            return
-        }
-        
-        if breathContentPath == nil {
-            if !UserDefaults.standard.bool(forKey: "accepted_notifications") && !UserDefaults.standard.bool(forKey: "system_close_notifications") {
-                validateBreathPrompt()
-            } else {
-                initiateBreathConfig()
-            }
-        }
+    
+    private var breathAttribData: [AnyHashable: Any] = [:]
+    private var firstBreathSession: Bool {
+        !UserDefaults.standard.bool(forKey: "hasLaunched")
     }
+    
+    
     
     private func verifyOrganicInstallation() async {
         do {
@@ -1397,6 +1397,39 @@ class BreathSphereInitializer: ObservableObject {
         }
     }
     
+    private func handleBreathAttribInfo() {
+        if UserDefaults.standard.string(forKey: "app_mode") == "Funtik" {
+            DispatchQueue.main.async {
+                self.activeBreathState = .fallback
+            }
+            return
+        }
+        
+        if firstBreathSession {
+            if let status = breathAttribData["af_status"] as? String, status == "Organic" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+                    Task {
+                        await self.verifyOrganicInstallation()
+                    }
+                }
+                return
+            }
+        }
+        
+        if let link = UserDefaults.standard.string(forKey: "temp_url"), !link.isEmpty {
+            breathContentPath = URL(string: link)
+            self.activeBreathState = .breathView
+            return
+        }
+        
+        if breathContentPath == nil {
+            if !UserDefaults.standard.bool(forKey: "accepted_notifications") && !UserDefaults.standard.bool(forKey: "system_close_notifications") {
+                validateBreathPrompt()
+            } else {
+                initiateBreathConfig()
+            }
+        }
+    }
     func initiateBreathConfig() {
         
         
@@ -1470,33 +1503,6 @@ class BreathSphereInitializer: ObservableObject {
         }
     }
     
-    private func handleBreathSetupFailure() {
-        if let storedLink = UserDefaults.standard.string(forKey: "saved_url"), let link = URL(string: storedLink) {
-            breathContentPath = link
-            activeBreathState = .breathView
-        } else {
-            activateBreathFallback()
-        }
-    }
-    
-    private func activateBreathFallback() {
-        UserDefaults.standard.set("Funtik", forKey: "app_mode")
-        UserDefaults.standard.set(true, forKey: "hasLaunched")
-        DispatchQueue.main.async {
-            self.activeBreathState = .fallback
-        }
-    }
-    
-    private func handleBreathOffline() {
-        let mode = UserDefaults.standard.string(forKey: "app_mode")
-        if mode == "BreathView" {
-            DispatchQueue.main.async {
-                self.activeBreathState = .offline
-            }
-        } else {
-            activateBreathFallback()
-        }
-    }
     
     private func validateBreathPrompt() {
         if let prevAsk = UserDefaults.standard.value(forKey: "last_notification_ask") as? Date,
@@ -1525,12 +1531,42 @@ class BreathSphereInitializer: ObservableObject {
             }
         }
     }
+    
+    
+    private func handleBreathSetupFailure() {
+        if let storedLink = UserDefaults.standard.string(forKey: "saved_url"), let link = URL(string: storedLink) {
+            breathContentPath = link
+            activeBreathState = .breathView
+        } else {
+            activateBreathFallback()
+        }
+    }
+    
+    private func activateBreathFallback() {
+        UserDefaults.standard.set("Funtik", forKey: "app_mode")
+        UserDefaults.standard.set(true, forKey: "hasLaunched")
+        DispatchQueue.main.async {
+            self.activeBreathState = .fallback
+        }
+    }
+    
+    private func handleBreathOffline() {
+        let mode = UserDefaults.standard.string(forKey: "app_mode")
+        if mode == "BreathView" {
+            DispatchQueue.main.async {
+                self.activeBreathState = .offline
+            }
+        } else {
+            activateBreathFallback()
+        }
+    }
+    
 }
 
 
 
 #Preview {
-    AppLaunchView()
+    ContentView()
 }
 
 

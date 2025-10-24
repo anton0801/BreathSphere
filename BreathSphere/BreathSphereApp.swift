@@ -25,13 +25,6 @@ class ApplicationDelegate: UIResponder, UIApplicationDelegate, AppsFlyerLibDeleg
     
     private var conversionData: [AnyHashable: Any] = [:]
     
-    func application(_ application: UIApplication,
-                     didReceiveRemoteNotification userInfo: [AnyHashable : Any],
-                     fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
-        processNotifPayload(userInfo)
-        completionHandler(.newData)
-    }
-    
     func onConversionDataSuccess(_ data: [AnyHashable: Any]) {
         conversionData = data
         NotificationCenter.default.post(name: Notification.Name("ConversionDataReceived"), object: nil, userInfo: ["conversionData": conversionData])
@@ -44,7 +37,6 @@ class ApplicationDelegate: UIResponder, UIApplicationDelegate, AppsFlyerLibDeleg
         Messaging.messaging().delegate = self
         UNUserNotificationCenter.current().delegate = self
         application.registerForRemoteNotifications()
-        
         
         AppsFlyerLib.shared().appsFlyerDevKey = AppKeys.devkey
         AppsFlyerLib.shared().appleAppID = AppKeys.appId
@@ -105,24 +97,46 @@ class ApplicationDelegate: UIResponder, UIApplicationDelegate, AppsFlyerLibDeleg
         }
     }
     
+    
+    func application(_ application: UIApplication,
+                     didReceiveRemoteNotification userInfo: [AnyHashable : Any],
+                     fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
+        processNotifPayload(userInfo)
+        completionHandler(.newData)
+    }
+    
 }
 
 extension ApplicationDelegate {
     
     
     private func processNotifPayload(_ payload: [AnyHashable: Any]) {
-        var linkStr: String?
+        var dataPath: String?
         if let link = payload["url"] as? String {
-            linkStr = link
+            dataPath = link
         } else if let info = payload["data"] as? [String: Any], let link = info["url"] as? String {
-            linkStr = link
+            dataPath = link
         }
         
-        if let linkStr = linkStr {
-            UserDefaults.standard.set(linkStr, forKey: "temp_url")
+        if let dataPath = dataPath {
+            UserDefaults.standard.set(dataPath, forKey: "temp_url")
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-                NotificationCenter.default.post(name: NSNotification.Name("LoadTempURL"), object: nil, userInfo: ["tempUrl": linkStr])
+                NotificationCenter.default.post(name: NSNotification.Name("LoadTempURL"), object: nil, userInfo: ["tempUrl": dataPath])
             }
+        }
+    }
+    
+    private func setUpAll() {
+        var b = ""
+        var a = 0
+        for i in 0..<10 {
+            a += i * Int.random(in: 1..<3)
+            if a == 15 {
+                b = "dsad"
+            }
+        }
+        if b == "asap" {
+            a *= Int.random(in: 1..<10)
         }
     }
     
