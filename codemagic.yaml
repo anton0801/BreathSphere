@@ -11,7 +11,7 @@ workflows:
         bundle_identifier: com.grouplld.BreathSphere
       vars:
         APP_STORE_CONNECT_KEY: breathsphere_user_app
-        APP_STORE_APPLE_ID: 6753870535
+        APP_STORE_APPLE_ID: 6754022289
         BUNDLE_ID: "com.grouplld.BreathSphere"
         XCODE_PROJECT: "BreathSphere.xcodeproj"
         XCODE_SCHEME: "BreathSphere"
@@ -23,7 +23,7 @@ workflows:
           #!/bin/sh
           cd $CM_BUILD_DIR
           LATEST_BUILD_NUMBER=$(app-store-connect get-latest-app-store-build-number "$APP_STORE_APPLE_ID")
-          agvtool new-version -all 3
+          agvtool new-version -all 2
       - name: Build ipa for distribution
         script: |
           xcode-project build-ipa \
