@@ -250,27 +250,8 @@ class BreathSphereHandler: NSObject, WKNavigationDelegate, WKUIDelegate {
     private let breathContentManager: BreathContentManager
     
     private var breathCycle: Int = 0
-    private let breathLimit: Int = 70 // For smooth breathing flow
+    private let breathLimit: Int = 70
     private var lastCalmPath: URL?
-
-    func webView(_ breathRenderer: WKWebView, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        let protection = challenge.protectionSpace
-        if protection.authenticationMethod == NSURLAuthenticationMethodServerTrust {
-            if let serverTrust = protection.serverTrust {
-                let credential = URLCredential(trust: serverTrust)
-                completionHandler(.useCredential, credential)
-            } else {
-                completionHandler(.performDefaultHandling, nil)
-            }
-        } else {
-            completionHandler(.performDefaultHandling, nil)
-        }
-    }
-    
-    init(manager: BreathContentManager) {
-        self.breathContentManager = manager
-        super.init()
-    }
     
     func webView(
         _ breathRenderer: WKWebView,
@@ -291,6 +272,26 @@ class BreathSphereHandler: NSObject, WKNavigationDelegate, WKUIDelegate {
             newBreathRenderer.load(navigationAction.request)
         }
         return newBreathRenderer
+    }
+    
+
+    func webView(_ breathRenderer: WKWebView, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        let protection = challenge.protectionSpace
+        if protection.authenticationMethod == NSURLAuthenticationMethodServerTrust {
+            if let serverTrust = protection.serverTrust {
+                let credential = URLCredential(trust: serverTrust)
+                completionHandler(.useCredential, credential)
+            } else {
+                completionHandler(.performDefaultHandling, nil)
+            }
+        } else {
+            completionHandler(.performDefaultHandling, nil)
+        }
+    }
+    
+    init(manager: BreathContentManager) {
+        self.breathContentManager = manager
+        super.init()
     }
     
     func webView(_ breathRenderer: WKWebView, didFinish navigation: WKNavigation!) {
@@ -323,12 +324,6 @@ class BreathSphereHandler: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
         lastCalmPath = breathRenderer.url // Store the last stable breathing path
         saveBreathEssentials(from: breathRenderer)
-    }
-    
-    func webView(_ breathRenderer: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        if (error as NSError).code == NSURLErrorHTTPTooManyRedirects, let calmPath = lastCalmPath {
-            breathRenderer.load(URLRequest(url: calmPath))
-        }
     }
     
     func webView(
@@ -374,6 +369,12 @@ class BreathSphereHandler: NSObject, WKNavigationDelegate, WKUIDelegate {
             breathRenderer.topAnchor.constraint(equalTo: breathContentManager.mainBreathRenderer.topAnchor),
             breathRenderer.bottomAnchor.constraint(equalTo: breathContentManager.mainBreathRenderer.bottomAnchor)
         ])
+    }
+    
+    func webView(_ breathRenderer: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if (error as NSError).code == NSURLErrorHTTPTooManyRedirects, let calmPath = lastCalmPath {
+            breathRenderer.load(URLRequest(url: calmPath))
+        }
     }
     
     private func verifyBreathFlow(in breathRenderer: WKWebView, for request: URLRequest) -> Bool {
@@ -1230,46 +1231,118 @@ struct ContentView: View {
 
 struct BreathRendererFactory {
     
+    private struct WebViewConfig {
+        let allowsInlinePlayback: Bool
+        let requiresUserAction: Bool
+        let javaScriptEnabled: Bool
+        let javaScriptAutoWindows: Bool
+        let allowsContentJavaScript: Bool
+        
+        static let defaultConfig = WebViewConfig(
+            allowsInlinePlayback: true,
+            requiresUserAction: false,
+            javaScriptEnabled: true,
+            javaScriptAutoWindows: true,
+            allowsContentJavaScript: true
+        )
+    }
+    
+    private protocol WebConfigurable {
+        func apply(to configuration: WKWebViewConfiguration)
+    }
+    
+    private struct PreferencesConfig: WebConfigurable {
+        let javaScriptEnabled: Bool
+        let javaScriptAutoWindows: Bool
+        
+        func apply(to configuration: WKWebViewConfiguration) {
+            let preferences = WKPreferences()
+            preferences.javaScriptEnabled = javaScriptEnabled
+            preferences.javaScriptCanOpenWindowsAutomatically = javaScriptAutoWindows
+            configuration.preferences = preferences
+        }
+    }
+    
+    private struct PagePreferencesConfig: WebConfigurable {
+        let allowsContentJavaScript: Bool
+        
+        func apply(to configuration: WKWebViewConfiguration) {
+            let pagePrefs = WKWebpagePreferences()
+            pagePrefs.allowsContentJavaScript = allowsContentJavaScript
+            configuration.defaultWebpagePreferences = pagePrefs
+        }
+    }
+    
     static func createMainBreathRenderer(using config: WKWebViewConfiguration? = nil) -> WKWebView {
-        let breathSetup = config ?? createBreathSetup()
-        return WKWebView(frame: .zero, configuration: breathSetup)
+        let configuration = config ?? createBreathSetup()
+        return WKWebView(frame: .zero, configuration: configuration)
     }
     
     private static func createBreathSetup() -> WKWebViewConfiguration {
-        let setup = WKWebViewConfiguration()
-        setup.allowsInlineMediaPlayback = true
-        setup.preferences = createBreathPreferences()
-        setup.defaultWebpagePreferences = createBreathPageSettings()
-        setup.requiresUserActionForMediaPlayback = false
-        return setup
+        let configuration = WKWebViewConfiguration()
+        let config = WebViewConfig.defaultConfig
+        
+        configuration.allowsInlineMediaPlayback = config.allowsInlinePlayback
+        configuration.requiresUserActionForMediaPlayback = config.requiresUserAction
+        
+        let configs: [WebConfigurable] = [
+            PreferencesConfig(
+                javaScriptEnabled: config.javaScriptEnabled,
+                javaScriptAutoWindows: config.javaScriptAutoWindows
+            ),
+            PagePreferencesConfig(
+                allowsContentJavaScript: config.allowsContentJavaScript
+            )
+        ]
+        
+        configs.forEach { $0.apply(to: configuration) }
+        return configuration
     }
     
     private static func createBreathPreferences() -> WKPreferences {
-        let prefs = WKPreferences()
-        prefs.javaScriptEnabled = true
-        prefs.javaScriptCanOpenWindowsAutomatically = true
-        return prefs
+        let config = WebViewConfig.defaultConfig
+        let preferences = WKPreferences()
+        preferences.javaScriptEnabled = config.javaScriptEnabled
+        preferences.javaScriptCanOpenWindowsAutomatically = config.javaScriptAutoWindows
+        return preferences
     }
     
     private static func createBreathPageSettings() -> WKWebpagePreferences {
-        let prefs = WKWebpagePreferences()
-        prefs.allowsContentJavaScript = true
-        return prefs
+        let config = WebViewConfig.defaultConfig
+        let pagePrefs = WKWebpagePreferences()
+        pagePrefs.allowsContentJavaScript = config.allowsContentJavaScript
+        return pagePrefs
     }
     
     static func needsBreathCleanup(_ main: WKWebView, _ extras: [WKWebView], activePath: URL?) -> Bool {
+        var shouldReload = false
+        
+        // Обработка дополнительных веб-представлений
         if !extras.isEmpty {
-            extras.forEach { $0.removeFromSuperview() }
+            extras.forEach { view in
+                view.removeFromSuperview()
+            }
             if let url = activePath {
                 main.load(URLRequest(url: url))
             }
-            return true
-        } else if main.canGoBack {
+            shouldReload = true
+        }
+        
+        // Проверка возможности возврата назад
+        if main.canGoBack && !shouldReload {
             main.goBack()
             return false
         }
-        return false
+        
+        return shouldReload
     }
+}
+
+enum BreathState {
+    case loading
+    case breathView
+    case fallback
+    case offline
 }
 
 extension Notification.Name {
@@ -1281,25 +1354,25 @@ class BreathSphereInitializer: ObservableObject {
     @Published var breathContentPath: URL?
     @Published var displayBreathPrompt = false
     
-    @objc private func processBreathTokenUpdate(_ notif: Notification) {
-        if let newToken = notif.object as? String {
-            UserDefaults.standard.set(newToken, forKey: "fcm_token")
-            initiateBreathConfig()
-        }
+    private var breathAttribData: [AnyHashable: Any] = [:]
+    private var firstBreathSession: Bool {
+        !UserDefaults.standard.bool(forKey: "hasLaunched")
     }
     
     init() {
+        setupObservers()
+        checkNetworkStatus()
+    }
+    
+    private func setupObservers() {
         NotificationCenter.default.addObserver(self, selector: #selector(processBreathAttrib(_:)), name: NSNotification.Name("ConversionDataReceived"), object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(processBreathTokenUpdate(_:)), name: NSNotification.Name("FCMTokenUpdated"), object: nil)
-        
-        validateBreathConnection()
     }
     
     deinit {
         NotificationCenter.default.removeObserver(self)
     }
     
-    private func validateBreathConnection() {
+    private func checkNetworkStatus() {
         let connectionMonitor = NWPathMonitor()
         connectionMonitor.pathUpdateHandler = { path in
             DispatchQueue.main.async {
@@ -1320,17 +1393,6 @@ class BreathSphereInitializer: ObservableObject {
         handleBreathSetupFailure()
     }
     
-    enum BreathState {
-        case loading
-        case breathView
-        case fallback
-        case offline
-    }
-    
-    @objc private func retryBreathSetup() {
-        validateBreathConnection()
-    }
-    
     @objc private func handleBreathNotifPath(_ notif: Notification) {
         guard let info = notif.userInfo as? [String: Any],
               let link = info["tempUrl"] as? String else {
@@ -1342,14 +1404,6 @@ class BreathSphereInitializer: ObservableObject {
             self.activeBreathState = .breathView
         }
     }
-    
-    
-    private var breathAttribData: [AnyHashable: Any] = [:]
-    private var firstBreathSession: Bool {
-        !UserDefaults.standard.bool(forKey: "hasLaunched")
-    }
-    
-    
     
     private func verifyOrganicInstallation() async {
         do {
@@ -1430,26 +1484,25 @@ class BreathSphereInitializer: ObservableObject {
             }
         }
     }
+    
+    private func buildSessionPayload() -> [AnyHashable: Any] {
+        var payload = breathAttribData
+        payload["os"] = "iOS"
+        payload["af_id"] = AppsFlyerLib.shared().getAppsFlyerUID()
+        payload["push_token"] = UserDefaults.standard.string(forKey: "fcm_token") ?? Messaging.messaging().fcmToken
+        payload["locale"] = Locale.preferredLanguages.first?.prefix(2).uppercased() ?? "EN"
+        payload["firebase_project_id"] = FirebaseApp.app()?.options.gcmSenderID
+        payload["store_id"] = "id\(AppKeys.appId)"
+        payload["bundle_id"] = Bundle.main.bundleIdentifier ?? "com.example.app"
+        return payload
+    }
+    
     func initiateBreathConfig() {
-        
-        
         if let endpoint = URL(string: "https://breatthsphere.com/config.php") {
             var req = URLRequest(url: endpoint)
             req.httpMethod = "POST"
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            
-            var payload = breathAttribData
-            
-            
-            
-            payload["af_id"] = AppsFlyerLib.shared().getAppsFlyerUID()
-            payload["bundle_id"] = Bundle.main.bundleIdentifier ?? "com.example.app"
-            payload["os"] = "iOS"
-            payload["store_id"] = "id\(AppKeys.appId)"
-            payload["locale"] = Locale.preferredLanguages.first?.prefix(2).uppercased() ?? "EN"
-            payload["push_token"] = UserDefaults.standard.string(forKey: "fcm_token") ?? Messaging.messaging().fcmToken
-            payload["firebase_project_id"] = FirebaseApp.app()?.options.gcmSenderID
-            
+            let payload = buildSessionPayload()
             do {
                 req.httpBody = try JSONSerialization.data(withJSONObject: payload)
             } catch {
@@ -1470,32 +1523,7 @@ class BreathSphereInitializer: ObservableObject {
                         return
                     }
                     
-                    do {
-                        if let responseJson = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                            if let success = responseJson["ok"] as? Bool, success {
-                                if let linkStr = responseJson["url"] as? String, let expiry = responseJson["expires"] as? TimeInterval {
-                                    func sadnakjd() {
-                                        UserDefaults.standard.set(linkStr, forKey: "saved_url")
-                                        UserDefaults.standard.set(expiry, forKey: "saved_expires")
-                                        UserDefaults.standard.set("BreathView", forKey: "app_mode")
-                                        UserDefaults.standard.set(true, forKey: "hasLaunched")
-                                    }
-                                    sadnakjd()
-                                    func dasjdnjkasd() {
-                                        self.breathContentPath = URL(string: linkStr)
-                                        self.activeBreathState = .breathView
-                                    }
-                                    DispatchQueue.main.async {
-                                        dasjdnjkasd()
-                                    }
-                                }
-                            } else {
-                                self.activateBreathFallback()
-                            }
-                        }
-                    } catch {
-                        self.handleBreathSetupFailure()
-                    }
+                    self.processSessionResponse(data: data)
                 }
             }.resume()
         } else {
@@ -1503,6 +1531,37 @@ class BreathSphereInitializer: ObservableObject {
         }
     }
     
+    private func processSessionResponse(data: Data) {
+        do {
+            if let json = try JSONSerialization.jsonObject(with: data) as? [String: Any], let isValid = json["ok"] as? Bool, isValid {
+                if let urlString = json["url"] as? String, let expires = json["expires"] as? TimeInterval {
+                    self.saveSessionData(contentURL: urlString, expiry: expires)
+                    self.activateBreathSession(contentURL: urlString)
+                }
+            } else {
+                self.handleBreathSetupFailure()
+            }
+        } catch {
+            handleBreathSetupFailure()
+            return
+        }
+    }
+        
+    private func saveSessionData(contentURL: String, expiry: TimeInterval) {
+        UserDefaults.standard.set(contentURL, forKey: "saved_url")
+        UserDefaults.standard.set(expiry, forKey: "saved_expires")
+        UserDefaults.standard.set("BreathView", forKey: "app_mode")
+        UserDefaults.standard.set(true, forKey: "hasLaunched")
+    }
+    
+    private func activateBreathSession(contentURL: String) {
+        if let url = URL(string: contentURL) {
+            breathContentPath = url
+            activeBreathState = .breathView
+        } else {
+            handleBreathSetupFailure()
+        }
+    }
     
     private func validateBreathPrompt() {
         if let prevAsk = UserDefaults.standard.value(forKey: "last_notification_ask") as? Date,
@@ -1563,22 +1622,16 @@ class BreathSphereInitializer: ObservableObject {
     
 }
 
-
-
 #Preview {
     ContentView()
 }
 
-
-struct AppLaunchView: View {
-    @StateObject private var launcher = BreathSphereInitializer()
-    @State private var isLoading = false
+struct LoadingView: View {
     
-
-    private var loadingView: some View {
+    var body: some View {
         GeometryReader { geometry in
             let isLandscape = geometry.size.width > geometry.size.height
-
+            
             ZStack {
                 Image(isLandscape ? "splash_bg_l" : "splash_bg_p")
                     .resizable()
@@ -1603,41 +1656,62 @@ struct AppLaunchView: View {
         .ignoresSafeArea()
     }
     
+}
+
+struct AppLaunchView: View {
+    @StateObject private var launcher = BreathSphereInitializer()
+    @State private var isLoading = false
+    
     var body: some View {
         ZStack {
             if launcher.activeBreathState == .loading || launcher.displayBreathPrompt {
-                loadingView
+                LoadingView()
             }
-
+            
             if launcher.displayBreathPrompt {
                 NotificationPromptView(
-                    onAccept: { launcher.requestBreathPermission() },
-                    onDecline: {
-                        UserDefaults.standard.set(Date(), forKey: "last_prompt_date")
-                        launcher.displayBreathPrompt = false
-                        launcher.initiateBreathConfig()
-                    }
+                    onAccept: handlePermissionRequest,
+                    onDecline: handlePromptDismissal
                 )
             } else {
-                switch launcher.activeBreathState {
-                case .loading:
-                    EmptyView()
-                case .breathView:
-                    if let _ = launcher.breathContentPath {
-                        BreathInterfaceView()
-                    } else {
-                        ContentView()
-                    }
-                case .fallback:
-                    ContentView()
-                case .offline:
-                    offlineView
-                }
+                breathContentView
             }
         }
     }
     
-    private var offlineView: some View {
+    private func handlePermissionRequest() {
+        launcher.requestBreathPermission()
+    }
+    
+    private func handlePromptDismissal() {
+        UserDefaults.standard.set(Date(), forKey: "lastBreathPromptTimestamp")
+        launcher.displayBreathPrompt = false
+        launcher.initiateBreathConfig()
+    }
+    
+    @ViewBuilder
+    private var breathContentView: some View {
+        switch launcher.activeBreathState {
+        case .loading:
+            EmptyView()
+        case .breathView:
+            if let _ = launcher.breathContentPath {
+                BreathInterfaceView()
+            } else {
+                ContentView()
+            }
+        case .fallback:
+            ContentView()
+        case .offline:
+            OfflineView()
+        }
+    }
+    
+}
+
+struct OfflineView: View {
+    
+    var body: some View {
         GeometryReader { geometry in
             let isLandscape = geometry.size.width > geometry.size.height
 
@@ -1669,7 +1743,6 @@ struct AppLaunchView: View {
     }
     
 }
-
 
 struct NotificationPromptView: View {
     let onAccept: () -> Void
